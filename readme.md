@@ -97,7 +97,7 @@ Each vehicle's device page exposes its actions directly, so the common ones no l
 
 ### Preheater timing
 
-On cars that report auxiliary-heater timing, **Preheater end time** holds the expected finish of the current heating cycle. **Preheater remaining** counts down to it each minute in Home Assistant, including between cloud polls. A report that the heater has switched off clears the finish time. Reaching zero locally does not switch the heater or confirm that it has stopped.
+On cars that report auxiliary-heater timing, **Preheater end time** holds the expected finish of the current heating cycle. **Preheater remaining** counts down to it each minute in Home Assistant, including between cloud polls. When the vehicle reports the heater off, Home Assistant clears both timing values. For a seconds display, a Home Assistant Timer helper can follow the end-time sensor: when the sensor changes to a future timestamp, start the timer for the seconds until that time, and cancel it when the heater switches off. The timer displays Idle between heating cycles. Reaching zero locally does not switch the heater or confirm that it has stopped.
 
 **Preheater runtime** shows the total duration when the vehicle supplies it in the legacy heater report.
 

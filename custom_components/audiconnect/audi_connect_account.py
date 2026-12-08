@@ -1556,6 +1556,8 @@ class AudiConnectVehicle:
 
     @property
     def _auxiliary_countdown(self) -> int | None:
+        if self._auxiliary_heating_status.get("climatisationState") == "off":
+            return None
         minutes = self._auxiliary_heating_minutes
         finish = self.preheater_end_time
         if not minutes or finish is None:
@@ -1568,6 +1570,8 @@ class AudiConnectVehicle:
 
     @property
     def preheater_remaining(self):
+        if self.preheater_active is False:
+            return None
         if (minutes := self._auxiliary_countdown) is not None:
             return minutes
         return parse_int(
@@ -2506,6 +2510,8 @@ class AudiConnectVehicle:
 
     @property
     def remaining_climatisation_time(self):
+        if self.climatisation_state == "off":
+            return None
         minutes = self._vehicle.state.get("remainingClimatisationTime")
         if minutes is not None:
             return max(0, minutes)
@@ -2513,7 +2519,7 @@ class AudiConnectVehicle:
 
     @property
     def remaining_climatisation_time_supported(self):
-        return self.remaining_climatisation_time is not None
+        return self.remaining_climatisation_time is not None or self.preheater_end_time_supported
 
     @property
     def preheater_state(self):

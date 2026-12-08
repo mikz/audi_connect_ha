@@ -65,7 +65,7 @@ async def test_auth0_timer_uses_the_timestamp_from_the_same_report(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("state", ["heatingAuxiliary", "off"])
-async def test_zero_is_an_available_reading_and_creates_the_end_time_entity(
+async def test_zero_is_only_a_reading_while_the_heater_is_active(
     vehicle, state
 ):
     await poll(
@@ -77,7 +77,12 @@ async def test_zero_is_an_available_reading_and_creates_the_end_time_entity(
         },
     )
     remaining = sensor(vehicle, "preheater_remaining")
-    assert remaining.available and remaining.native_value == 0
+    if state == "off":
+        assert not remaining.available
+        assert remaining.native_value is None
+        assert vehicle.remaining_climatisation_time is None
+    else:
+        assert remaining.available and remaining.native_value == 0
     assert vehicle.preheater_end_time_supported
     assert not sensor(vehicle, "preheater_end_time").available
 
@@ -222,5 +227,5 @@ async def test_local_tick_publishes_next_minute_and_stop_cancels_the_timer(
     )
     entity._handle_coordinator_update()
     cancel.assert_called_once_with()
-    assert writes == [9, 0]
+    assert writes == [9, None]
     assert schedule.call_count == 2
