@@ -27,7 +27,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import AudiRuntimeData
-from .audi_entity import AudiEntity, entity_unique_id, should_create_entity
+from .audi_entity import AudiCountdownEntity, AudiEntity, entity_unique_id, should_create_entity
 from .coordinator import AudiDataUpdateCoordinator
 from .util import parse_datetime
 
@@ -508,8 +508,14 @@ async def async_setup_entry(
                 description.attr_key,
                 description.capability,
             ):
+                sensor_class = (
+                    AudiCountdownSensor
+                    if description.key
+                    in {"preheater_remaining", "remaining_climatisation_time"}
+                    else AudiSensor
+                )
                 entities.append(
-                    AudiSensor(runtime_data.coordinator, description, vehicle)
+                    sensor_class(runtime_data.coordinator, description, vehicle)
                 )
 
     # Add account-level API rate limit sensor, attached to the first vehicle.
@@ -560,6 +566,10 @@ class AudiSensor(AudiEntity, SensorEntity):
         if self.entity_description.extra_attrs_fn is not None:
             return self.entity_description.extra_attrs_fn(self._vehicle)
         return None
+
+
+class AudiCountdownSensor(AudiCountdownEntity, AudiSensor):
+    """Minute sensor that updates between Audi cloud reports."""
 
 
 class AudiApiRateLimitSensor(AudiEntity, RestoreSensor):

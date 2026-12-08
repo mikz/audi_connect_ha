@@ -19,7 +19,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from . import AudiRuntimeData
-from .audi_entity import AudiEntity, entity_unique_id, should_create_entity
+from .audi_entity import AudiCountdownEntity, entity_unique_id, should_create_entity
 from .coordinator import AudiDataUpdateCoordinator
 
 _ATTR_KEY = "climatisation_state"
@@ -53,7 +53,7 @@ async def async_setup_entry(
     )
 
 
-class AudiClimate(AudiEntity, ClimateEntity, RestoreEntity):
+class AudiClimate(AudiCountdownEntity, ClimateEntity, RestoreEntity):
     """Climatisation as a climate entity.
 
     Everything comes from the vehicle, including the target temperature, which

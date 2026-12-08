@@ -97,7 +97,7 @@ Each vehicle's device page exposes its actions directly, so the common ones no l
 
 ### Preheater timing
 
-**Preheater remaining** shows the minutes in the latest vehicle report. On cars that report auxiliary heating through Audi's cloud status API, **Preheater end time** adds those minutes to the car's own capture time. Repeated polls of the same report therefore show the same finish time. The end time is available while the car reports active heating and a positive time remaining.
+On cars that report auxiliary-heater timing, **Preheater end time** holds the expected finish of the current heating cycle. **Preheater remaining** counts down to it each minute in Home Assistant, including between cloud polls. A report that the heater has switched off clears the finish time. Reaching zero locally does not switch the heater or confirm that it has stopped.
 
 **Preheater runtime** shows the total duration when the vehicle supplies it in the legacy heater report.
 

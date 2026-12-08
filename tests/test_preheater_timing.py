@@ -1,16 +1,21 @@
 """Replay vehicle reports through the Audi parser and sensor implementation."""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from homeassistant.util import dt as dt_util
 
 from custom_components.audiconnect.audi_api import json_loads
 from custom_components.audiconnect.audi_connect_account import AudiConnectVehicle
 from custom_components.audiconnect.audi_models import Vehicle, VehicleDataResponse
-from custom_components.audiconnect.sensor import SENSOR_DESCRIPTIONS, AudiSensor
+from custom_components.audiconnect.sensor import (
+    SENSOR_DESCRIPTIONS,
+    AudiCountdownSensor,
+    AudiSensor,
+)
 
 
 @pytest.fixture
@@ -33,7 +38,10 @@ def sensor(vehicle, key):
 
 
 @pytest.mark.asyncio
-async def test_auth0_timer_uses_the_timestamp_from_the_same_report(vehicle):
+async def test_auth0_timer_uses_the_timestamp_from_the_same_report(
+    vehicle, monkeypatch
+):
+    monkeypatch.setattr(dt_util, "utcnow", lambda: datetime(2025, 1, 1, 10, tzinfo=UTC))
     block = {
         "climatisationState": "heatingAuxiliary",
         "carCapturedTimestamp": "2025-01-01T10:00:00Z",
@@ -114,3 +122,105 @@ async def test_idle_without_minutes_registers_the_heater_sensors(vehicle):
     assert vehicle.preheater_remaining_supported
     assert vehicle.preheater_end_time_supported
     assert not sensor(vehicle, "preheater_remaining").available
+
+
+@pytest.mark.asyncio
+async def test_countdown_keeps_one_deadline_for_a_heating_cycle(vehicle, monkeypatch):
+    start = datetime(2025, 1, 1, 10, tzinfo=UTC)
+    now = start + timedelta(seconds=19)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    report = {
+        "climatisationState": "heatingAuxiliary",
+        "carCapturedTimestamp": start.isoformat(),
+        "remainingClimatisationTime_min": 10,
+    }
+    await poll(vehicle, report)
+    finish = start + timedelta(minutes=10)
+    assert vehicle.preheater_end_time == finish
+    assert vehicle.preheater_remaining == 10
+
+    now = start + timedelta(seconds=65)
+    assert vehicle.preheater_remaining == vehicle.remaining_climatisation_time == 9
+    await poll(vehicle, dict(report, remainingClimatisationTime_min=9))
+    assert vehicle.preheater_remaining == 9
+    assert vehicle.preheater_end_time == finish
+    now = finish + timedelta(seconds=1)
+    await poll(vehicle, report)
+    assert vehicle.preheater_remaining == 0
+    assert vehicle.preheater_end_time == finish
+
+    await poll(
+        vehicle, {"climatisationState": "off", "remainingClimatisationTime_min": 0}
+    )
+    assert vehicle.preheater_end_time is None
+    now += timedelta(minutes=2)
+    await poll(vehicle, dict(report, carCapturedTimestamp=now.isoformat()))
+    assert vehicle.preheater_end_time == now + timedelta(minutes=10)
+
+
+@pytest.mark.asyncio
+async def test_first_poll_after_start_uses_current_remaining_minutes(
+    vehicle, monkeypatch
+):
+    start = datetime(2025, 1, 1, 10, tzinfo=UTC)
+    monkeypatch.setattr(
+        dt_util, "utcnow", lambda: start + timedelta(minutes=3, seconds=17)
+    )
+    await poll(
+        vehicle,
+        {
+            "climatisationState": "heatingAuxiliary",
+            "carCapturedTimestamp": start.isoformat(),
+            "remainingClimatisationTime_min": 7,
+        },
+    )
+    assert vehicle.preheater_remaining == 7
+    assert vehicle.preheater_end_time == start + timedelta(minutes=10)
+
+
+@pytest.mark.asyncio
+async def test_local_tick_publishes_next_minute_and_stop_cancels_the_timer(
+    vehicle, monkeypatch
+):
+    start = datetime(2025, 1, 1, 10, tzinfo=UTC)
+    now = start + timedelta(seconds=19)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    family = next(
+        item for item in SENSOR_DESCRIPTIONS if item.key == "preheater_remaining"
+    )
+    coordinator = Mock(last_update_success=True, config_entry=None)
+    entity = AudiCountdownSensor(coordinator, family, vehicle)
+    entity.hass = Mock()
+    writes = []
+    monkeypatch.setattr(
+        entity, "async_write_ha_state", lambda: writes.append(entity.native_value)
+    )
+    schedule = Mock(side_effect=lambda *args: Mock())
+    monkeypatch.setattr(
+        "custom_components.audiconnect.audi_entity.async_track_point_in_utc_time",
+        schedule,
+    )
+
+    await poll(
+        vehicle,
+        {
+            "climatisationState": "heatingAuxiliary",
+            "carCapturedTimestamp": start.isoformat(),
+            "remainingClimatisationTime_min": 10,
+        },
+    )
+    await entity.async_added_to_hass()
+    _, tick, when = schedule.call_args.args
+    assert when == start + timedelta(minutes=1)
+    now = when
+    tick(now)
+    assert writes == [9]
+    assert schedule.call_args.args[2] == start + timedelta(minutes=2)
+    cancel = entity._cancel_tick
+    await poll(
+        vehicle, {"climatisationState": "off", "remainingClimatisationTime_min": 0}
+    )
+    entity._handle_coordinator_update()
+    cancel.assert_called_once_with()
+    assert writes == [9, 0]
+    assert schedule.call_count == 2

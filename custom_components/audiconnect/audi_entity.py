@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.event import async_track_point_in_utc_time
+from homeassistant.util import dt as dt_util
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
@@ -166,7 +170,49 @@ class AudiEntity(CoordinatorEntity[AudiDataUpdateCoordinator]):
         )
 
 
+class AudiCountdownEntity(AudiEntity):
+    """Write local countdown changes at the vehicle's minute boundaries."""
+
+    _cancel_tick: Callable[[], None] | None = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(self._cancel_countdown)
+        self._schedule_countdown()
+
+    @callback
+    def _cancel_countdown(self) -> None:
+        if self._cancel_tick is not None:
+            self._cancel_tick()
+            self._cancel_tick = None
+
+    @callback
+    def _schedule_countdown(self) -> None:
+        self._cancel_countdown()
+        finish = getattr(self._vehicle, "preheater_end_time", None)
+        now = dt_util.utcnow()
+        if finish is None or finish <= now:
+            return
+        minute = timedelta(minutes=1)
+        delay = (finish - now) % minute or minute
+        self._cancel_tick = async_track_point_in_utc_time(
+            self.hass, self._countdown_tick, now + delay
+        )
+
+    @callback
+    def _countdown_tick(self, now: datetime) -> None:
+        self._cancel_tick = None
+        self.async_write_ha_state()
+        self._schedule_countdown()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        super()._handle_coordinator_update()
+        self._schedule_countdown()
+
+
 __all__ = [
+    "AudiCountdownEntity",
     "AudiEntity",
     "entity_unique_id",
     "is_entity_supported",

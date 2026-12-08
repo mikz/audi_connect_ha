@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from math import ceil
 import re
 import time
 from abc import ABC, abstractmethod
@@ -800,6 +801,7 @@ class AudiConnectVehicle:
         self._vehicle.state = {}
         self._vehicle.fields = {}
         self._auxiliary_heating_status: dict[str, Any] = {}
+        self._preheater_finish: datetime | None = None
         self._logged_errors = set()
         self._no_error = False
 
@@ -910,7 +912,7 @@ class AudiConnectVehicle:
                     self._vehicle.vin,
                 )
                 return
-            self._auxiliary_heating_status = status.auxiliary_heating_status
+            self._update_preheater_timing(status.auxiliary_heating_status)
             # Use timing from this report when a car changes climate modes.
             self._vehicle.state.pop("remainingClimatisationTime", None)
             self._vehicle.fields = {
@@ -1553,12 +1555,20 @@ class AudiConnectVehicle:
         return minutes if minutes is not None and minutes >= 0 else None
 
     @property
+    def _auxiliary_countdown(self) -> int | None:
+        minutes = self._auxiliary_heating_minutes
+        finish = self.preheater_end_time
+        if not minutes or finish is None:
+            return minutes
+        return max(0, ceil((finish - dt_util.utcnow()).total_seconds() / 60))
+
+    @property
     def preheater_remaining_supported(self):
         return self.preheater_state_supported or self.preheater_end_time_supported
 
     @property
     def preheater_remaining(self):
-        if (minutes := self._auxiliary_heating_minutes) is not None:
+        if (minutes := self._auxiliary_countdown) is not None:
             return minutes
         return parse_int(
             get_attr(
@@ -1575,22 +1585,36 @@ class AudiConnectVehicle:
             or self.has_capability("auxiliaryHeating") is True
         )
 
-    @property
-    def preheater_end_time(self) -> datetime | None:
-        status = self._auxiliary_heating_status
+    def _update_preheater_timing(self, status: dict[str, Any]) -> None:
+        self._auxiliary_heating_status = status
+        mode = (status.get("climatisationState") or "").lower()
+        if mode == "off":
+            self._preheater_finish = None
         minutes = self._auxiliary_heating_minutes
-        if (
-            not minutes
-            or (status.get("climatisationState") or "").lower()
-            in _INACTIVE_PREHEATER_STATES
-        ):
-            return None
+        if mode in _INACTIVE_PREHEATER_STATES or not minutes:
+            return
+
         captured = status.get("carCapturedTimestamp")
         if isinstance(captured, str):
             captured = dt_util.parse_datetime(captured)
         if not isinstance(captured, datetime) or captured.tzinfo is None:
+            return
+        if self._preheater_finish is not None and captured < self._preheater_finish:
+            return
+
+        # Audi can retain the capture timestamp as its cloud countdown decreases.
+        # A first poll partway through a run belongs to the current minute of
+        # that capture's clock. Subsequent polls must not shorten the same run.
+        minute = timedelta(minutes=1)
+        elapsed_minutes = max(0, (dt_util.utcnow() - captured) // minute)
+        self._preheater_finish = captured + (elapsed_minutes + minutes) * minute
+
+    @property
+    def preheater_end_time(self) -> datetime | None:
+        mode = (self._auxiliary_heating_status.get("climatisationState") or "").lower()
+        if mode in _INACTIVE_PREHEATER_STATES:
             return None
-        return captured + timedelta(minutes=minutes)
+        return self._preheater_finish
 
     @property
     def parking_light(self):
@@ -2485,7 +2509,7 @@ class AudiConnectVehicle:
         minutes = self._vehicle.state.get("remainingClimatisationTime")
         if minutes is not None:
             return max(0, minutes)
-        return self._auxiliary_heating_minutes
+        return self._auxiliary_countdown
 
     @property
     def remaining_climatisation_time_supported(self):
