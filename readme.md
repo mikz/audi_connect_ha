@@ -95,6 +95,12 @@ Each vehicle's device page exposes its actions directly, so the common ones no l
 | `Charge mode`                  | Select  | `set_charge_mode`                                     |
 | `Refresh vehicle data`         | Button  | `refresh_vehicle_data`                                |
 
+### Preheater timing
+
+**Preheater remaining** shows the minutes in the latest vehicle report. On cars that report auxiliary heating through Audi's cloud status API, **Preheater end time** adds those minutes to the car's own capture time. Repeated polls of the same report therefore show the same finish time. The end time is available while the car reports active heating and a positive time remaining.
+
+**Preheater runtime** shows the total duration when the vehicle supplies it in the legacy heater report.
+
 ### Charge targets
 
 There are three kinds, because the car has three places to put the number:

@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, UTC
 from typing import Any
 
 from aiohttp import ClientResponseError, ClientSession
+from homeassistant.util import dt as dt_util
 
 from .audi_api import AudiAPI
 from .audi_services import AudiAuthError, AudiService
@@ -798,6 +799,7 @@ class AudiConnectVehicle:
         self._vin = vehicle.vin.lower()
         self._vehicle.state = {}
         self._vehicle.fields = {}
+        self._auxiliary_heating_status: dict[str, Any] = {}
         self._logged_errors = set()
         self._no_error = False
 
@@ -908,6 +910,9 @@ class AudiConnectVehicle:
                     self._vehicle.vin,
                 )
                 return
+            self._auxiliary_heating_status = status.auxiliary_heating_status
+            # Use timing from this report when a car changes climate modes.
+            self._vehicle.state.pop("remainingClimatisationTime", None)
             self._vehicle.fields = {
                 status.data_fields[i].name: status.data_fields[i].value
                 for i in range(len(status.data_fields))
@@ -1529,31 +1534,63 @@ class AudiConnectVehicle:
 
     @property
     def preheater_duration(self):
-        if self.preheater_duration_supported:
-            res = (
-                self._vehicle.state["preheaterState"]
-                .get("climatisationStateReport")
-                .get("climatisationDuration")
+        return parse_int(
+            get_attr(
+                self._vehicle.state,
+                "preheaterState.climatisationStateReport.climatisationDuration",
             )
-            return parse_int(res)
+        )
 
     @property
     def preheater_duration_supported(self):
         return self.preheater_state_supported
 
     @property
+    def _auxiliary_heating_minutes(self) -> int | None:
+        minutes = parse_int(
+            self._auxiliary_heating_status.get("remainingClimatisationTime_min")
+        )
+        return minutes if minutes is not None and minutes >= 0 else None
+
+    @property
     def preheater_remaining_supported(self):
-        return self.preheater_state_supported
+        return self.preheater_state_supported or self.preheater_end_time_supported
 
     @property
     def preheater_remaining(self):
-        if self.preheater_remaining_supported:
-            res = (
-                self._vehicle.state["preheaterState"]
-                .get("climatisationStateReport")
-                .get("remainingClimateTime")
+        if (minutes := self._auxiliary_heating_minutes) is not None:
+            return minutes
+        return parse_int(
+            get_attr(
+                self._vehicle.state,
+                "preheaterState.climatisationStateReport.remainingClimateTime",
             )
-            return parse_int(res)
+        )
+
+    @property
+    def preheater_end_time_supported(self):
+        # Create the timestamp sensor even if the car is idle at startup.
+        return (
+            bool(self._auxiliary_heating_status)
+            or self.has_capability("auxiliaryHeating") is True
+        )
+
+    @property
+    def preheater_end_time(self) -> datetime | None:
+        status = self._auxiliary_heating_status
+        minutes = self._auxiliary_heating_minutes
+        if (
+            not minutes
+            or (status.get("climatisationState") or "").lower()
+            in _INACTIVE_PREHEATER_STATES
+        ):
+            return None
+        captured = status.get("carCapturedTimestamp")
+        if isinstance(captured, str):
+            captured = dt_util.parse_datetime(captured)
+        if not isinstance(captured, datetime) or captured.tzinfo is None:
+            return None
+        return captured + timedelta(minutes=minutes)
 
     @property
     def parking_light(self):
@@ -2445,17 +2482,14 @@ class AudiConnectVehicle:
 
     @property
     def remaining_climatisation_time(self):
-        if self.remaining_climatisation_time_supported:
-            remaining_time = self._vehicle.state.get("remainingClimatisationTime")
-            if remaining_time is not None and remaining_time < 0:
-                return 0
-            elif remaining_time is not None:
-                return remaining_time
-        return None
+        minutes = self._vehicle.state.get("remainingClimatisationTime")
+        if minutes is not None:
+            return max(0, minutes)
+        return self._auxiliary_heating_minutes
 
     @property
     def remaining_climatisation_time_supported(self):
-        return self._vehicle.state.get("remainingClimatisationTime") is not None
+        return self.remaining_climatisation_time is not None
 
     @property
     def preheater_state(self):

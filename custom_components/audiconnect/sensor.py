@@ -434,6 +434,13 @@ SENSOR_DESCRIPTIONS: tuple[AudiSensorEntityDescription, ...] = (
         native_unit_of_measurement=UnitOfTime.MINUTES,
     ),
     AudiSensorEntityDescription(
+        key="preheater_end_time",
+        attr_key="preheater_end_time",
+        name="Preheater end time",
+        icon="mdi:clock-end",
+        device_class=SensorDeviceClass.TIMESTAMP,
+    ),
+    AudiSensorEntityDescription(
         key="active_charging_profile_target_soc",
         attr_key="active_charging_profile_target_soc",
         name="Active Charging Profile Target SoC",

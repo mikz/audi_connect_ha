@@ -25,6 +25,8 @@ this poll.
 from __future__ import annotations
 
 import pytest
+from homeassistant import bootstrap, config_entries, loader
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.audiconnect.audi_entity import (
@@ -53,35 +55,14 @@ class Vehicle:
         return capability in self._caps
 
 
-class StubHass:
-    """Only what EntityRegistry touches. The registry itself is the real one,
-    so the lookup under test is real code over a real index."""
-
-    def __init__(self):
-        self.data = {}
-        self.config = type("C", (), {"config_dir": "/tmp"})()
-        self.bus = type(
-            "B",
-            (),
-            {
-                "async_listen": lambda *a, **k: None,
-                "async_fire_internal": lambda *a, **k: None,
-            },
-        )()
-        self.states = type("S", (), {"async_available": lambda *a, **k: True})()
-        self.verify_event_loop_thread = lambda *a, **k: None
-
-
 @pytest.fixture
-def hass():
-    hass = StubHass()
-    registry = er.EntityRegistry(hass)
-    registry.entities = er.EntityRegistryItems()
-    registry.deleted_entities = {}
-    registry._entities_data = registry.entities.data
-    registry.async_schedule_save = lambda: None
-    hass.data[er.DATA_REGISTRY] = registry
-    return hass
+async def hass(tmp_path):
+    hass = HomeAssistant(str(tmp_path))
+    loader.async_setup(hass)
+    hass.config_entries = config_entries.ConfigEntries(hass, {})
+    await bootstrap.async_load_base_functionality(hass)
+    yield hass
+    await hass.async_stop()
 
 
 def register(hass, platform, unique_id):
