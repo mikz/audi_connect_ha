@@ -508,12 +508,14 @@ async def async_setup_entry(
                 description.attr_key,
                 description.capability,
             ):
-                sensor_class = (
-                    AudiCountdownSensor
-                    if description.key
-                    in {"preheater_remaining", "remaining_climatisation_time"}
-                    else AudiSensor
-                )
+                if description.key in {
+                    "preheater_remaining", "remaining_climatisation_time"
+                }:
+                    sensor_class = AudiCountdownSensor
+                elif description.key == "preheater_duration":
+                    sensor_class = AudiPreheaterRuntimeSensor
+                else:
+                    sensor_class = AudiSensor
                 entities.append(
                     sensor_class(runtime_data.coordinator, description, vehicle)
                 )
@@ -570,6 +572,32 @@ class AudiSensor(AudiEntity, SensorEntity):
 
 class AudiCountdownSensor(AudiCountdownEntity, AudiSensor):
     """Minute sensor that updates between Audi cloud reports."""
+
+
+class AudiPreheaterRuntimeSensor(AudiSensor, RestoreSensor):
+    """Keep the last confirmed runtime setting when Audi expires its request log."""
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self._vehicle.preheater_duration is not None:
+            return
+        last_state = await self.async_get_last_state()
+        if last_state is None or last_state.attributes.get("runtime_source") != "last_confirmed_start":
+            return
+        previous = await self.async_get_last_sensor_data()
+        if previous is not None and self._vehicle.preheater_duration is None:
+            minutes = previous.native_value
+            if isinstance(minutes, int) and not isinstance(minutes, bool) and minutes > 0:
+                self._vehicle.confirmed_preheater_duration = minutes
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if (
+            self._vehicle.confirmed_preheater_duration is not None
+            and not self._vehicle.preheater_state_supported
+        ):
+            return {"runtime_source": "last_confirmed_start"}
+        return None
 
 
 class AudiApiRateLimitSensor(AudiEntity, RestoreSensor):

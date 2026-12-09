@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from .util import get_attr
+from .util import get_attr, parse_int
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -69,6 +69,20 @@ class VehicleDataResponse:
         self.auxiliary_heating_status = get_attr(
             data, "climatisation.auxiliaryHeatingStatus.value"
         ) or {}
+        self.confirmed_preheater_start: tuple[str, int] | None = None
+        requests = get_attr(data, "climatisation.auxiliaryHeatingStatus.requests")
+        if isinstance(requests, list):
+            for request in reversed(requests):
+                if (
+                    get_attr(request, "operation") != "start"
+                    or request.get("status") != "successful"
+                ):
+                    continue
+                minutes = parse_int(get_attr(request, "body.duration_min"))
+                request_id = request.get("requestId")
+                if isinstance(request_id, str) and minutes is not None and minutes > 0:
+                    self.confirmed_preheater_start = (request_id, minutes)
+                break
         self.data_fields: list[Field] = []
         self.states: list[dict[str, Any]] = []
         # #793: count the error objects up front, so an all-error outage (200 but

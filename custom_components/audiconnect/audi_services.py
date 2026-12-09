@@ -1383,7 +1383,7 @@ class AudiService:
 
     async def set_pre_heater(
         self, vin: str, activate: bool, duration: int | None = None
-    ) -> None:
+    ) -> int | None:
         if activate:
             if not duration:
                 duration = 30
@@ -1414,6 +1414,7 @@ class AudiService:
         )
 
         await self.check_bff_request_succeeded(vin, res["data"]["requestID"])
+        return int(duration) if activate and duration else None
 
     async def start_engine(self, vin: str) -> None:
         if self._spin is None:

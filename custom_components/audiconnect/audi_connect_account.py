@@ -708,8 +708,12 @@ class AudiConnectAccount:
                 vin,
             )
 
-            # Pass **kwargs down
-            await self._audi_service.set_pre_heater(vin, activate, **kwargs)
+            minutes = await self._audi_service.set_pre_heater(vin, activate, **kwargs)
+            if minutes is not None:
+                for vehicle in self.vehicles:
+                    if vehicle.vin == vin.lower():
+                        vehicle.confirmed_preheater_duration = minutes
+                        break
 
             _LOGGER.debug(
                 "Successfully %s pre-heater for vehicle %s",
@@ -801,6 +805,8 @@ class AudiConnectVehicle:
         self._vehicle.state = {}
         self._vehicle.fields = {}
         self._auxiliary_heating_status: dict[str, Any] = {}
+        self.confirmed_preheater_duration: int | None = None
+        self._last_cloud_heater_start: str | None = None
         self._preheater_finish: datetime | None = None
         self._logged_errors = set()
         self._no_error = False
@@ -913,6 +919,11 @@ class AudiConnectVehicle:
                 )
                 return
             self._update_preheater_timing(status.auxiliary_heating_status)
+            if status.confirmed_preheater_start is not None:
+                request_id, minutes = status.confirmed_preheater_start
+                if self._last_cloud_heater_start != request_id:
+                    self._last_cloud_heater_start = request_id
+                    self.confirmed_preheater_duration = minutes
             # Use timing from this report when a car changes climate modes.
             self._vehicle.state.pop("remainingClimatisationTime", None)
             self._vehicle.fields = {
@@ -1536,16 +1547,19 @@ class AudiConnectVehicle:
 
     @property
     def preheater_duration(self):
-        return parse_int(
+        legacy = parse_int(
             get_attr(
                 self._vehicle.state,
                 "preheaterState.climatisationStateReport.climatisationDuration",
             )
         )
+        if legacy is not None and legacy > 0:
+            return legacy
+        return self.confirmed_preheater_duration
 
     @property
     def preheater_duration_supported(self):
-        return self.preheater_state_supported
+        return self.preheater_state_supported or self.preheater_end_time_supported
 
     @property
     def _auxiliary_heating_minutes(self) -> int | None:

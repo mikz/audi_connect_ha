@@ -9,8 +9,12 @@ import pytest
 from homeassistant.util import dt as dt_util
 
 from custom_components.audiconnect.audi_api import json_loads
-from custom_components.audiconnect.audi_connect_account import AudiConnectVehicle
+from custom_components.audiconnect.audi_connect_account import (
+    AudiConnectAccount,
+    AudiConnectVehicle,
+)
 from custom_components.audiconnect.audi_models import Vehicle, VehicleDataResponse
+from custom_components.audiconnect.audi_services import AudiService
 from custom_components.audiconnect.sensor import (
     SENSOR_DESCRIPTIONS,
     AudiCountdownSensor,
@@ -23,12 +27,68 @@ def vehicle():
     return AudiConnectVehicle(AsyncMock(uses_auth0=True), Vehicle())
 
 
-async def poll(vehicle, block):
+async def poll(vehicle, block, requests=None):
     payload = {"climatisation": {"auxiliaryHeatingStatus": {"value": block}}}
+    if requests is not None:
+        payload["climatisation"]["auxiliaryHeatingStatus"]["requests"] = requests
     vehicle._audi_service.get_stored_vehicle_data.return_value = VehicleDataResponse(
         json_loads(json.dumps(payload))
     )
     await vehicle.update_vehicle_statusreport()
+
+
+@pytest.mark.asyncio
+async def test_runtime_tracks_confirmed_starts_when_request_history_expires(vehicle):
+    runtime = sensor(vehicle, "preheater_duration")
+    report = {"climatisationState": "heatingAuxiliary", "remainingClimatisationTime_min": 7}
+    start = {"requestId": "first", "operation": "start", "body": {"duration_min": 10}}
+    await poll(vehicle, report, [dict(start, status="in_progress")])
+    assert vehicle.preheater_duration_supported and not runtime.available
+    success = dict(start, status="successful")
+    await poll(vehicle, report, [success])
+    assert runtime.native_value == 10
+    await poll(vehicle, dict(report, remainingClimatisationTime_min=6), [])
+    assert runtime.available and runtime.native_value == 10
+    stop = {"requestId": "stop", "operation": "stop", "status": "successful"}
+    await poll(vehicle, {"climatisationState": "off"}, [success, stop])
+    assert runtime.native_value == 10 and vehicle.preheater_remaining is None
+    await poll(vehicle, report, [success, dict(start, status="failed", body={"duration_min": 20})])
+    assert runtime.native_value == 10
+    new = dict(success, requestId="second", body={"duration_min": 25})
+    await poll(vehicle, report, [success, new])
+    assert runtime.native_value == 25
+
+
+@pytest.mark.asyncio
+async def test_confirmed_ha_command_supplies_runtime_without_a_cloud_echo(vehicle):
+    account = AudiConnectAccount(None, "DE", None, 1)
+    account._loggedin = True
+    account._vehicles = [vehicle]
+    account._audi_service = AsyncMock()
+    account._audi_service.set_pre_heater.return_value = 15
+    previous = {"requestId": "old", "operation": "start", "status": "successful",
+                "body": {"duration_min": 10}}
+    await poll(vehicle, {"climatisationState": "off"}, [previous])
+    assert await account.set_vehicle_pre_heater(vehicle.vin, True, duration=15)
+    await poll(vehicle, {"climatisationState": "heatingAuxiliary"}, [previous])
+    assert vehicle.preheater_duration == 15
+    account._audi_service.set_pre_heater.side_effect = RuntimeError("rejected")
+    assert not await account.set_vehicle_pre_heater(vehicle.vin, True, duration=30)
+    assert vehicle.preheater_duration == 15
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("duration", "expected"), [(None, 30), (15, 15)])
+async def test_runtime_matches_the_heater_command_audi_confirmed(duration, expected):
+    api = AsyncMock()
+    api.request.return_value = {"data": {"requestID": "command"}}
+    service = AudiService(api, "DE", None, 1)
+    service._bearer_token_json = {"access_token": "test"}
+    service.check_bff_request_succeeded = AsyncMock()
+    assert await service.set_pre_heater("vehicle", True, duration) == expected
+    assert json.loads(api.request.call_args.kwargs["data"])["duration_min"] == expected
+    service.check_bff_request_succeeded.assert_awaited_once_with("vehicle", "command")
+    assert await service.set_pre_heater("vehicle", False) is None
 
 
 def sensor(vehicle, key):
